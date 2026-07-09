@@ -1,0 +1,21 @@
+# Global configuration
+global:
+  scrape_interval:     {{ prometheus_global_scrape_interval }}
+  evaluation_interval: {{ prometheus_global_evaluation_interval }}
+
+# Alerting (placeholder)
+alerting:
+  alertmanagers:
+  - static_configs:
+    - targets:
+      # - alertmanager:9093
+
+rule_files:
+  # - "first_rules.yml"
+
+scrape_configs:
+{% for config in prometheus_scrape_configs %}
+  - job_name: "{{ config.job_name }}"
+    static_configs:
+      - targets: {{ config.static_configs[0].targets | to_json }}
+{% endfor %}

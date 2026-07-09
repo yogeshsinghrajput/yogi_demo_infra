@@ -1,0 +1,67 @@
+---
+- name: Create Node Exporter group
+  group:
+    name: "{{ node_exporter_group }}"
+    state: present
+    system: yes
+
+- name: Create Node Exporter user
+  user:
+    name: "{{ node_exporter_user }}"
+    group: "{{ node_exporter_group }}"
+    shell: /usr/sbin/nologin
+    system: yes
+    create_home: no
+
+- name: Create installation directory
+  file:
+    path: "{{ node_exporter_install_dir }}"
+    state: directory
+    owner: "{{ node_exporter_user }}"
+    group: "{{ node_exporter_group }}"
+    mode: '0755'
+
+- name: Download Node Exporter binary
+  get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    mode: '0644'
+
+- name: Extract Node Exporter binary
+  unarchive:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    dest: "/tmp"
+    remote_src: yes
+
+- name: Copy binary to destination
+  copy:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+    dest: "{{ node_exporter_install_dir }}/node_exporter"
+    mode: '0755'
+    owner: "{{ node_exporter_user }}"
+    group: "{{ node_exporter_group }}"
+    remote_src: yes
+  notify: Restart node_exporter
+
+- name: Create symlink for binary
+  file:
+    src: "{{ node_exporter_install_dir }}/node_exporter"
+    dest: "/usr/local/bin/node_exporter"
+    state: link
+
+- name: Install systemd service unit
+  template:
+    src: node_exporter.service.j2
+    dest: /etc/systemd/system/node_exporter.service
+    mode: '0644'
+  notify: Restart node_exporter
+
+- name: Force systemd daemon reload
+  systemd:
+    daemon_reload: yes
+
+- name: Start and enable Node Exporter service
+  service:
+    name: node_exporter
+    state: started
+    enabled: yes

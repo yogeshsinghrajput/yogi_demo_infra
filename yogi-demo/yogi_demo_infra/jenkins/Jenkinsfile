@@ -1,0 +1,125 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ACTION', choices: ['apply', 'plan', 'destroy'], description: 'Terraform action to perform')
+        string(name: 'AWS_REGION', defaultValue: 'us-east-1', description: 'AWS deployment region')
+        booleanParam(name: 'USE_JENKINS_CREDS', defaultValue: false, description: 'Set to true if you configured SSH/Grafana credentials in Jenkins. Set to false to run out-of-the-box.')
+        string(name: 'GRAFANA_ADMIN_USER', defaultValue: 'admin', description: 'Grafana administrator user')
+        credentials(name: 'GRAFANA_ADMIN_PASSWORD_CRED', defaultValue: 'grafana-admin-password', description: 'Jenkins Credentials ID for Grafana admin password (only used if USE_JENKINS_CREDS is true)')
+        credentials(name: 'SSH_PRIVATE_KEY_CRED', defaultValue: 'monitoring-ssh-key', description: 'Jenkins SSH credentials containing private key for instances (only used if USE_JENKINS_CREDS is true)')
+    }
+
+    environment {
+        TF_IN_AUTOMATION = 'true'
+        TF_DIR           = 'terraform/environments/prod'
+        ANSIBLE_DIR      = 'ansible'
+        JENKINS_DIR      = 'jenkins'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                cleanWs()
+                checkout scm
+            }
+        }
+
+        stage('Terraform Init') {
+            steps {
+                dir(env.TF_DIR) {
+                    sh 'terraform init'
+                }
+            }
+        }
+
+        stage('Terraform Execution') {
+            steps {
+                dir(env.TF_DIR) {
+                    script {
+                        def action = params.ACTION ?: 'apply'
+                        if (action == 'plan') {
+                            sh 'terraform plan -out=tfplan'
+                        } else if (action == 'apply') {
+                            sh 'terraform plan -out=tfplan'
+                            sh 'terraform apply -input=false tfplan'
+                        } else if (action == 'destroy') {
+                            sh 'terraform destroy -auto-approve'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Generate Ansible Configuration') {
+            when {
+                expression { (params.ACTION ?: 'apply') == 'apply' }
+            }
+            steps {
+                sh "bash ${env.JENKINS_DIR}/generate_inventory.sh"
+            }
+        }
+
+        stage('Run Ansible Playbook') {
+            when {
+                expression { (params.ACTION ?: 'apply') == 'apply' }
+            }
+            steps {
+                script {
+                    if (params.USE_JENKINS_CREDS) {
+                        echo "Running Ansible using credentials loaded from Jenkins Store..."
+                        withCredentials([
+                            sshUserPrivateKey(credentialsId: params.SSH_PRIVATE_KEY_CRED, keyFileVariable: 'SSH_KEY_FILE'),
+                            string(credentialsId: params.GRAFANA_ADMIN_PASSWORD_CRED, variable: 'GRAFANA_PASSWD')
+                        ]) {
+                            // Copy the SSH key file with correct permissions (0600)
+                            sh "cp \$SSH_KEY_FILE ~/.ssh/id_rsa"
+                            sh "chmod 600 ~/.ssh/id_rsa"
+
+                            echo "Waiting for SSH ports to be accessible via Bastion..."
+                            sleep 20
+
+                            dir(env.ANSIBLE_DIR) {
+                                sh """
+                                ansible-playbook -i inventory.ini deploy.yml \
+                                  --extra-vars "grafana_admin_user=${params.GRAFANA_ADMIN_USER} grafana_admin_password=\${GRAFANA_PASSWD}"
+                                """
+                            }
+                        }
+                    } else {
+                        echo "Running Ansible in local auto-mode (using local SSH key at ~/.ssh/id_rsa and default passwords)..."
+                        echo "Waiting for SSH ports to be accessible via Bastion..."
+                        sleep 20
+
+                        dir(env.ANSIBLE_DIR) {
+                            sh """
+                            ansible-playbook -i inventory.ini deploy.yml \
+                              --extra-vars "grafana_admin_user=${params.GRAFANA_ADMIN_USER}"
+                            """
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'rm -f ~/.ssh/id_rsa || true'
+            cleanWs()
+        }
+        success {
+            script {
+                def action = params.ACTION ?: 'apply'
+                if (action == 'apply') {
+                    echo "=========================================================="
+                    echo "Deployment completed successfully!"
+                    echo "Please check the Application Load Balancer DNS to access:"
+                    echo " - Grafana: Port 80"
+                    echo " - Prometheus: Port 9090"
+                    echo "=========================================================="
+                }
+            }
+        }
+    }
+}

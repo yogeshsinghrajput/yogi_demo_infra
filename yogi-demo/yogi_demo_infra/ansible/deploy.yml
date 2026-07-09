@@ -1,0 +1,24 @@
+---
+- name: Configure HA Observability stack
+  hosts: monitoring
+  become: yes
+  gather_facts: yes
+  vars:
+    grafana_admin_password: "admin_secure_password"
+
+  pre_tasks:
+    - name: Wait for EFS mount point
+      command: mountpoint -q /shared
+      register: efs_mounted
+      failed_when: false
+      changed_when: false
+
+    - name: Fail if EFS not mounted
+      fail:
+        msg: "EFS share is not mounted at /shared. Please verify EC2 user-data/fstab."
+      when: efs_mounted.rc != 0
+
+  roles:
+    - role: prometheus
+    - role: grafana
+    - role: node-exporter
